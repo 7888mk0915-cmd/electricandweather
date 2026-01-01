@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>전기 경보 비교 지도</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+  <link rel="stylesheet" href="https://openlayers.org/en/v6.15.1/css/ol.css" />
+  <script src="https://openlayers.org/en/v6.15.1/build/ol.js"></script>
+  <style>
+    #map { width: 100%; height: 90vh; }
+    #controls {
+      padding: 10px;
+      background: #f4f4f4;
+      border-bottom: 1px solid #ccc;
+    }
+    .ol-popup {
+      background: white;
+      border: 1px solid black;
+      padding: 10px;
+      position: absolute;
+      bottom: 12px;
+      left: -50px;
+      min-width: 250px;        /* ✅ 너비 넉넉하게 */
+      max-width: 350px;        /* ✅ 너무 커지는 것도 제한 */
+      white-space: normal;     /* ✅ 표 안의 셀은 줄바꿈 허용 */
+      word-break: keep-all;    /* ✅ 텍스트가 단어 단위로 줄바꿈 되게 */
+    }
+
+  </style>
+</head>
+<body>
+  <div id="controls">
+    날짜 선택: <input type="date" id="date" />
+    시간 선택:
+    <select id="hour">
+      <script>
+        for (let i = 0; i < 24; i++) {
+          document.write(`<option value="${i.toString().padStart(2, '0')}">${i}시</option>`);
+        }
+      </script>
+    </select>
+  </div>
+
+  <div id="map"></div>
+
+  <script>
+    let allFeatures = [];
+    const vectorSource = new ol.source.Vector();
+    const vectorLayer = new ol.layer.Vector({
+      source: vectorSource,
+      style: function (feature) {
+        const signal = feature.get('이상신호') || '';
+        const value = parseFloat(feature.get('측정값')) || 0;
+        let color = 'green';
+
+        const isLeak = signal.includes('누설전류') && value >= 10;
+        const isOver = signal === '과전류' && value >= 20;
+        if (isLeak || isOver) color = 'red';
+
+        return new ol.style.Style({
+          image: new ol.style.Circle({
+            radius: 6,
+            fill: new ol.style.Fill({ color }),
+            stroke: new ol.style.Stroke({ color: '#000', width: 1 })
+          })
+        });
+      }
+    });
+
+    const map = new ol.Map({
+      target: 'map',
+      layers: [
+        new ol.layer.Tile({
+          source: new ol.source.XYZ({
+            url: 'https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png?apiKey=YOUR_API_KEY',
+            crossOrigin: 'anonymous'
+          })
+        }),
+        vectorLayer
+      ],
+      view: new ol.View({
+        center: ol.proj.fromLonLat([127.7669, 35.9078]),
+        zoom: 7
+      })
+    });
+
+    const popup = document.createElement('div');
+    popup.className = 'ol-popup';
+    const overlay = new ol.Overlay({ element: popup, autoPan: true });
+    map.addOverlay(overlay);
+
+    $.getJSON('basic_alerts.geojson', function(data) {
+      allFeatures = new ol.format.GeoJSON().readFeatures(data, {
+        featureProjection: 'EPSG:3857'
+      });
+    });
+
+    function showClosestPerDevice(date, hour) {
+      const targetTime = new Date(`${date}T${hour}:00:00`);
+      const closestMap = new Map();
+
+      for (const f of allFeatures) {
+        const timeStr = f.get('경보 일시');
+        const device = f.get('장치번호');
+        if (!timeStr || !device) continue;
+
+        const featureTime = new Date(timeStr.replace(' ', 'T'));
+        const diff = Math.abs(featureTime - targetTime);
+
+        const existing = closestMap.get(device);
+        if (!existing || diff < existing.diff) {
+          closestMap.set(device, { feature: f, diff });
+        }
+      }
+
+      const closestFeatures = Array.from(closestMap.values()).map(e => e.feature);
+      vectorSource.clear();
+      vectorSource.addFeatures(closestFeatures);
+      overlay.setPosition(undefined);
+    }
+
+    $('#date, #hour').on('change', function () {
+      const date = $('#date').val();
+      const hour = $('#hour').val();
+      if (!date || !hour || allFeatures.length === 0) return;
+      showClosestPerDevice(date, hour);
+    });
+
+    map.on('singleclick', function(evt) {
+      overlay.setPosition(undefined);
+      map.forEachFeatureAtPixel(evt.pixel, function(feature) {
+        const signal = feature.get('이상신호') || '';
+        const value = feature.get('측정값') || '';
+        const device = feature.get('장치번호') || '';
+        const time = feature.get('경보 일시') || '';
+
+        popup.innerHTML = `
+        <div style="font-size:13px; font-family:Arial, sans-serif;">
+          <div style="font-weight:bold; font-size:14px; margin-bottom:4px;">
+            장치번호: <span style="word-break:keep-all;">${device}</span>
+          </div>
+          <table style="border-collapse:collapse; width:100%; border: 1px solid #ccc;">
+            <tr>
+              <td style="border: 1px solid #ccc; padding:4px;">📅 <strong>날짜</strong></td>
+              <td style="border: 1px solid #ccc; padding:4px;">${time}</td>
+            </tr>
+            <tr>
+              <td style="border: 1px solid #ccc; padding:4px;">⚡ <strong>이상신호</strong></td>
+              <td style="border: 1px solid #ccc; padding:4px;">${signal}</td>
+            </tr>
+            <tr>
+              <td style="border: 1px solid #ccc; padding:4px;">📏 <strong>측정값</strong></td>
+              <td style="border: 1px solid #ccc; padding:4px;">${value}</td>
+            </tr>
+          </table>
+        </div>
+      `;
+
+        overlay.setPosition(evt.coordinate);
+      });
+    });
+  </script>
+</body>
+</html>
